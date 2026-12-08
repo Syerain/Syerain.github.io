@@ -43,6 +43,12 @@
 	font-weight: 400;
 }
 
+/* 条目内的显式间隔：正文里一行只写 ⋯（替代过去借反斜杠制造的空段落） */
+.wp-block-list.accumulation > li > p.accumulation-gap {
+	height: 0.9em;
+	margin: 0;
+}
+
 /* ---------- 专栏版式（front matter: layout: column）----------
    段内换行是 <br>，行距 = line-height；段间距沿用主题 block-gap（1.5rem）。
    想拉开"段内紧凑 / 段间宽松"的对比，调这两个值： */
