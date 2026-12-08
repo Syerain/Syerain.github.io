@@ -20,6 +20,12 @@ require_once ABSPATH . 'wp-admin/includes/image.php';
 require_once ABSPATH . 'wp-admin/includes/file.php';
 require_once ABSPATH . 'wp-admin/includes/media.php';
 
+// 以管理员身份写入（Playground 默认管理员 ID 为 1）：
+// 1) 跳过 KSES，保留区块注释与内联样式，内容可无损导回 WordPress；
+// 2) wp_insert_post() 会对传入数组做 wp_unslash()，因此下面必须配 wp_slash()，
+//    否则正文里的反斜杠（代码块里的 \n、正则 \d 等）会被静默吃掉。
+wp_set_current_user( 1 );
+
 /* ---------- 基础设置 ---------- */
 update_option( 'blogname', $site['title'] );
 update_option( 'blogdescription', $site['description'] );
@@ -82,16 +88,18 @@ foreach ( $seed['pages'] as $page ) {
 		wp_delete_post( $existing->ID, true );
 	}
 	$id = wp_insert_post(
-		array(
-			'post_type'    => 'page',
-			'post_status'  => 'publish',
-			'post_title'   => $page['title'],
-			'post_name'    => $page['slug'],
-			'post_content' => $page['content'],
-			'post_excerpt' => $page['excerpt'],
-			'menu_order'   => (int) $page['menuOrder'],
-			'post_date'    => $page['date'],
-			'post_date_gmt' => get_gmt_from_date( $page['date'] ),
+		wp_slash(
+			array(
+				'post_type'    => 'page',
+				'post_status'  => 'publish',
+				'post_title'   => $page['title'],
+				'post_name'    => $page['slug'],
+				'post_content' => $page['content'],
+				'post_excerpt' => $page['excerpt'],
+				'menu_order'   => (int) $page['menuOrder'],
+				'post_date'    => $page['date'],
+				'post_date_gmt' => get_gmt_from_date( $page['date'] ),
+			)
 		),
 		true
 	);
@@ -106,16 +114,18 @@ foreach ( $seed['posts'] as $post ) {
 		wp_delete_post( $existing->ID, true );
 	}
 	$id = wp_insert_post(
-		array(
-			'post_type'     => 'post',
-			'post_status'   => 'publish',
-			'post_title'    => $post['title'],
-			'post_name'     => $post['slug'],
-			'post_content'  => $post['content'],
-			'post_excerpt'  => $post['excerpt'],
-			'post_date'     => $post['date'],
-			'post_date_gmt' => get_gmt_from_date( $post['date'] ),
-			'comment_status' => 'open',
+		wp_slash(
+			array(
+				'post_type'     => 'post',
+				'post_status'   => 'publish',
+				'post_title'    => $post['title'],
+				'post_name'     => $post['slug'],
+				'post_content'  => $post['content'],
+				'post_excerpt'  => $post['excerpt'],
+				'post_date'     => $post['date'],
+				'post_date_gmt' => get_gmt_from_date( $post['date'] ),
+				'comment_status' => 'open',
+			)
 		),
 		true
 	);
@@ -159,8 +169,14 @@ foreach ( $seed['posts'] as $post ) {
 
 	// 特色图片（cover 为 .cache/seed/covers 里的文件名，coverExt 为扩展名，默认 png）
 	if ( ! empty( $post['cover'] ) ) {
-		$ext  = $post['coverExt'] ?? 'png';
-		$mime = 'png' === $ext ? 'image/png' : 'image/jpeg';
+		$ext   = $post['coverExt'] ?? 'png';
+		$mimes = array(
+			'png'  => 'image/png',
+			'jpg'  => 'image/jpeg',
+			'jpeg' => 'image/jpeg',
+			'webp' => 'image/webp',
+		);
+		$mime  = $mimes[ $ext ] ?? 'image/png';
 		$src  = $seed_dir . '/covers/' . $post['cover'] . '.' . $ext;
 		if ( file_exists( $src ) ) {
 			$bits = wp_upload_bits( 'cover-' . $post['slug'] . '.' . $ext, null, file_get_contents( $src ) );
