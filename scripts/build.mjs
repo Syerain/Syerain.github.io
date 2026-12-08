@@ -7,7 +7,8 @@ import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { markdownToBlocks, splitFrontMatter, accumulationToBlocks, columnToBlocks } from '../lib/markdown.mjs';
-import { coverPng } from '../lib/png.mjs';
+import { coverWebp } from '../lib/cover.mjs';
+import { lintContent } from '../lib/content-lint.mjs';
 import { exportStaticSite } from './export.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -72,8 +73,25 @@ function freePort(start = 9400) {
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** 递归统计目录字节数（产物体积预算用） */
+async function dirSize(dir) {
+	let total = 0;
+	for (const e of await fs.readdir(dir, { withFileTypes: true })) {
+		const p = path.join(dir, e.name);
+		total += e.isDirectory() ? await dirSize(p) : (await fs.stat(p)).size;
+	}
+	return total;
+}
+
 async function main() {
 	const t0 = Date.now();
+
+	// 内容硬约束：slug/文件名/日期/摘要/反斜杠（详见 lib/content-lint.mjs）
+	const lintErrors = lintContent(ROOT);
+	if (lintErrors.length) {
+		console.error('内容检查失败：\n' + lintErrors.map((e) => `  ${e}`).join('\n'));
+		process.exit(1);
+	}
 
 	/* ---------- 1. 内容 ---------- */
 	const site = await readJson(path.join(ROOT, 'content/site.json'));
@@ -88,21 +106,21 @@ async function main() {
 	await fs.mkdir(path.join(SEED_DIR, 'covers'), { recursive: true });
 
 	// 封面：front matter 里写 cover: 文件名（content/covers/ 下）则用真图，否则生成抽象渐变图
-	posts.forEach((p, i) => {
+	for (const [i, p] of posts.entries()) {
 		let coverName = String(i + 1);
-		let coverExt = 'png';
+		let coverExt = 'webp';
 		const custom = String(p.cover || '').trim();
 		const customPath = path.join(ROOT, 'content/covers', custom);
-		if (custom && /\.(png|jpe?g)$/i.test(custom) && fss.existsSync(customPath)) {
+		if (custom && /\.(png|jpe?g|webp)$/i.test(custom) && fss.existsSync(customPath)) {
 			coverExt = path.extname(custom).slice(1).toLowerCase();
 			coverName = `c-${i + 1}`;
 			fss.copyFileSync(customPath, path.join(SEED_DIR, 'covers', `${coverName}.${coverExt}`));
 		} else {
-			fss.writeFileSync(path.join(SEED_DIR, 'covers', `${coverName}.png`), coverPng(i + 1));
+			fss.writeFileSync(path.join(SEED_DIR, 'covers', `${coverName}.webp`), await coverWebp(i + 1));
 		}
 		p.coverFile = coverName;
 		p.coverExt = coverExt;
-	});
+	}
 
 	const seed = {
 		site: { ...site, postsPerPage: site.postsPerPage || 10 },
@@ -177,12 +195,15 @@ async function main() {
 	child.stderr.pipe(out);
 
 	let exited = false;
+	let stopping = false;
 	child.on('exit', (code) => {
 		exited = true;
-		if (code !== 0) log(`Playground 退出，代码 ${code}（日志：${logPath}）`);
+		// 正常收尾会 taskkill，退出码非 0 是预期，不要误报
+		if (code !== 0 && !stopping) log(`Playground 退出，代码 ${code}（日志：${logPath}）`);
 	});
 
 	const cleanup = () => {
+		stopping = true;
 		if (process.platform === 'win32') {
 			try {
 				spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
@@ -249,6 +270,11 @@ async function main() {
 	try {
 		siteCss = await fs.readFile(path.join(ROOT, 'content/site.css'), 'utf8');
 	} catch {}
+	// 旧地址 → 新地址（静态站没有 302，导出时生成 meta refresh 跳转页）
+	let redirects = {};
+	try {
+		redirects = JSON.parse(await fs.readFile(path.join(ROOT, 'content/redirects.json'), 'utf8'));
+	} catch {}
 	const basePath =
 		process.env.BASE_PATH !== undefined
 			? process.env.BASE_PATH
@@ -264,6 +290,7 @@ async function main() {
 		origin,
 		outDir: path.join(ROOT, 'dist'),
 		basePath,
+		redirects,
 		meta: {
 			title: site.title,
 			description: site.description,
@@ -274,11 +301,14 @@ async function main() {
 			siteCss,
 			siteUrl: site.siteUrl,
 			customDomain: site.customDomain,
-			ogImage: '',
 			posts: posts.map((p) => ({
 				slug: p.slug,
 				title: p.title,
 				excerpt: p.excerpt,
+				date: String(p.date).slice(0, 10),
+			})),
+			pages: pages.map((p) => ({
+				slug: p.slug,
 				date: String(p.date).slice(0, 10),
 			})),
 		},
@@ -299,6 +329,16 @@ async function main() {
 		await walk(staticDir);
 	} catch {}
 	if (staticCount) log(`静态资源：从 content/static/ 复制 ${staticCount} 个文件`);
+
+	// 产物体积预算：封面换成 WebP 后应远低于 4 MB，超出说明图片链路退化
+	const distBytes = await dirSize(path.join(ROOT, 'dist'));
+	const maxMb = Number(process.env.MAX_DIST_MB || 4);
+	if (distBytes > maxMb * 1024 * 1024) {
+		console.error(`产物 ${(distBytes / 1048576).toFixed(2)} MB 超过预算 ${maxMb} MB`);
+		cleanup();
+		process.exit(1);
+	}
+	log(`产物体积：${(distBytes / 1048576).toFixed(2)} MB`);
 
 	cleanup();
 	await new Promise((r) => setTimeout(r, 300));

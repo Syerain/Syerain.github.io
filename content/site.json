@@ -13,7 +13,6 @@
 		"name": "Syerain",
 		"description": "诗歌、机器、温软和爱"
 	},
-	"nav": ["about", "guestbook", "contact"],
 	"categories": [
 		{ "name": "随笔", "slug": "suibi" },
 		{ "name": "古诗文", "slug": "gushiwen" },

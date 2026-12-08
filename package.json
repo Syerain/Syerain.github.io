@@ -5,10 +5,16 @@
   "type": "module",
   "description": "Export the Twenty Twenty-Three WordPress block theme to a static site for GitHub Pages.",
   "scripts": {
-    "build": "node scripts/build.mjs"
+    "build": "node scripts/build.mjs",
+    "preview": "node scripts/preview.mjs",
+    "probe": "node scripts/probe.mjs",
+    "shots": "node scripts/shots.mjs",
+    "lint:content": "node scripts/lint-content.mjs",
+    "verify": "node scripts/lint-content.mjs && node scripts/build.mjs"
   },
   "devDependencies": {
     "@wp-playground/cli": "^3.0.0",
-    "playwright": "^1.65.1"
+    "playwright": "^1.65.1",
+    "sharp": "^0.35.6"
   }
 }

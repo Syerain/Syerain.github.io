@@ -3,7 +3,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-const SKIP_LINK = /^\/(wp-admin|wp-login|wp-json|xmlrpc|wp-content\/plugins|wp-includes|feed$|comments\/feed)/i;
+const SKIP_LINK = /^\/(wp-admin|wp-login|wp-json|xmlrpc|wp-content\/plugins|wp-includes|feed|comments\/feed)(\/|$)/i;
 const okExt = (p) => p === '' || /\.html?$/i.test(p) || !/\.[a-z0-9]{2,5}$/i.test(p);
 
 /** 带重试的 GET */
@@ -81,6 +81,31 @@ function urlToOutPath(urlPath) {
 	return p.slice(1);
 }
 
+/** 近似 WP sanitize_title：NFC、空白转连字符、ASCII 小写 */
+const wpSlug = (s) =>
+	String(s)
+		.normalize('NFC')
+		.trim()
+		.replace(/\s+/g, '-')
+		.replace(/[A-Z]/g, (c) => c.toLowerCase());
+
+/** 抓到的页面 URL → 与文章 slug 可比的键（解码 + 归一化） */
+const slugOf = (p) => wpSlug(decodeURIComponent(p.urlPath.replace(/^\/|\/$/g, '')));
+
+/** 取页面里的特色图片（TT3 的 post-featured-image 区块）；返回 src 与尺寸 */
+function featuredImage(html) {
+	const m = /<figure[^>]*wp-block-post-featured-image[^>]*>[\s\S]*?<img\b[^>]*>/i.exec(html);
+	if (!m) return null;
+	const tag = m[0].slice(m[0].lastIndexOf('<img'));
+	const src = /\bsrc=['"]([^'"]+)['"]/i.exec(tag)?.[1];
+	if (!src) return null;
+	return {
+		src,
+		w: /\bwidth=['"](\d+)['"]/i.exec(tag)?.[1] || '',
+		h: /\bheight=['"](\d+)['"]/i.exec(tag)?.[1] || '',
+	};
+}
+
 /**
  * @param {object} opts
  * @param {string} opts.origin  本地 WP 地址，如 http://127.0.0.1:9400
@@ -91,6 +116,23 @@ function urlToOutPath(urlPath) {
 export async function exportStaticSite(opts) {
 	const { origin, outDir, meta } = opts;
 	const base = !opts.basePath || opts.basePath === '/' ? '/' : `/${opts.basePath.replace(/^\/|\/$/g, '')}/`;
+	// 站点源规范化：new URL 会把 host 转小写，canonical / sitemap / robots 都用它
+	const originUrl = (() => {
+		try {
+			const u = new URL(meta.siteUrl);
+			return `${u.protocol}//${u.host}${u.pathname.replace(/\/$/, '')}`;
+		} catch {
+			return (meta.siteUrl || '').replace(/\/$/, '');
+		}
+	})();
+	// og:image 只能拼协议+主机：图片 src 已经带了 basePath
+	const siteHost = (() => {
+		try {
+			return new URL(meta.siteUrl).origin;
+		} catch {
+			return originUrl;
+		}
+	})();
 	const log = (...a) => console.log('  ', ...a);
 
 	await fs.rm(outDir, { recursive: true, force: true });
@@ -100,6 +142,7 @@ export async function exportStaticSite(opts) {
 	const queue = ['/'];
 	const seen = new Set();
 	const pages = [];
+	const skipped = [];
 	const MAX_PAGES = Number(process.env.MAX_PAGES || 80);
 
 	while (queue.length && pages.length < MAX_PAGES) {
@@ -110,6 +153,7 @@ export async function exportStaticSite(opts) {
 		if (res.status !== 200) {
 			// 不把 404 等异常响应导出成页面（链接在源头已纠正，这里只兜底）
 			log(`跳过 ${urlPath} (${res.status})`);
+			skipped.push({ urlPath, status: res.status });
 			continue;
 		}
 		let html = res.body;
@@ -135,6 +179,18 @@ export async function exportStaticSite(opts) {
 			if (seen.has(href)) continue;
 			queue.push(href);
 		}
+	}
+
+	// 抓取质量门：触顶说明还有页面没导出；4xx/5xx 说明站内存在死链
+	if (pages.length >= MAX_PAGES && queue.length) {
+		throw new Error(`MAX_PAGES=${MAX_PAGES} 触顶，仍有 ${queue.length} 个链接未抓取（提高 MAX_PAGES）`);
+	}
+	const failed = skipped.filter((s) => s.status >= 400);
+	if (failed.length) {
+		throw new Error(
+			`抓取失败 ${failed.length} 个地址（站内死链或模板错误）：\n` +
+				failed.map((s) => `  ${s.status} ${s.urlPath}`).join('\n')
+		);
 	}
 
 	// 404：WP 对不存在的地址返回 404 状态 + 404 模板
@@ -271,8 +327,19 @@ export async function exportStaticSite(opts) {
 		const desc =
 			(metaDescRe.exec(page.html)?.[1] || '').trim() ||
 			`${meta.description}`.slice(0, 160).replace(/"/g, '&quot;');
-		const canonical = `${(meta.siteUrl || '').replace(/\/$/, '')}${page.is404 ? '/404.html' : page.urlPath}`;
-		const cover = meta.ogImage ? `${(meta.siteUrl || '').replace(/\/$/, '')}${base}${meta.ogImage}` : '';
+		const canonical = `${originUrl}${page.is404 ? '/404.html' : page.urlPath}`;
+		// 分享图：文章页用特色图（1200×800），首页/归档页会命中第一篇的封面
+		const featured = featuredImage(html);
+		const cover = featured
+			? (() => {
+					try {
+						// 包一层 URL：把中文路径正确百分号编码，部分抓取器不接受裸 IRI
+						return new URL(featured.src, siteHost).href;
+					} catch {
+						return featured.src;
+					}
+			  })()
+			: '';
 		const head = [
 			`<meta name="description" content="${desc.replace(/"/g, '&quot;')}" />`,
 			`<link rel="canonical" href="${canonical || page.urlPath}" />`,
@@ -281,7 +348,11 @@ export async function exportStaticSite(opts) {
 			`<meta property="og:description" content="${desc.replace(/"/g, '&quot;')}" />`,
 			`<meta property="og:url" content="${canonical || page.urlPath}" />`,
 			cover ? `<meta property="og:image" content="${cover}" />` : '',
+			cover && featured.w ? `<meta property="og:image:width" content="${featured.w}" />` : '',
+			cover && featured.h ? `<meta property="og:image:height" content="${featured.h}" />` : '',
+			cover ? `<meta property="og:image:alt" content="${title.replace(/"/g, '&quot;')}" />` : '',
 			`<meta name="twitter:card" content="summary_large_image" />`,
+			cover ? `<meta name="twitter:image" content="${cover}" />` : '',
 			`<link rel="icon" href="${base}favicon.svg" type="image/svg+xml" />`,
 			`<link rel="stylesheet" href="${base}assets/css/site.css" />`,
 			`<script defer src="${base}assets/js/static.js"></script>`,
@@ -335,16 +406,15 @@ export async function exportStaticSite(opts) {
 	const sanitizeSlug = (s) => String(s).toLowerCase().trim().replace(/\s+/g, '-');
 	const metaPosts = posts.map((p) => ({ ...p, key: sanitizeSlug(p.slug) }));
 	const searchIndex = out
-		.filter((p) => /^\/\d{4}-\d{2}-\d{2}-/.test(p.urlPath))
-		.map((p) => {
-			// urlPath 是百分号编码形式，匹配元数据前先解码
-			const key = sanitizeSlug(decodeURIComponent(p.urlPath.slice(1, -1)));
-			const meta = metaPosts.find((m) => m.key === key);
+		.map((p) => ({ p, key: sanitizeSlug(decodeURIComponent(p.urlPath.replace(/^\/|\/$/g, ''))) }))
+		.filter(({ key }) => metaPosts.some((m) => m.key === key))
+		.map(({ p, key }) => {
+			const post = metaPosts.find((m) => m.key === key);
 			return {
-				title: meta?.title || key,
+				title: post?.title || key,
 				url: `${base.replace(/\/$/, '')}${p.urlPath}`,
-				excerpt: (meta?.excerpt || '').replace(/<[^>]+>/g, '').slice(0, 160),
-				date: meta?.date || '',
+				excerpt: (post?.excerpt || '').replace(/<[^>]+>/g, '').slice(0, 160),
+				date: post?.date || '',
 			};
 		});
 	await fs.mkdir(path.join(outDir, 'assets/js'), { recursive: true });
@@ -376,12 +446,96 @@ export async function exportStaticSite(opts) {
 		});
 	}
 
+	// ---------- 6.5 产物质量门 ----------
+	if (out.length < (meta.posts || []).length + (meta.pages || []).length + 1) {
+		throw new Error(`页面数异常：只导出 ${out.length} 页，少于文章+页面+首页`);
+	}
+	const basePrefix = base.replace(/\/$/, '');
+	const knownPaths = new Set(out.map((p) => `/${p.outPath}`));
+	// 导出器自己生成、但不在 out 里的文件（在写盘阶段才落盘）
+	for (const p of [
+		'/favicon.svg',
+		'/assets/css/site.css',
+		'/assets/js/static.js',
+		'/assets/js/search.js',
+		'/assets/js/search-index.js',
+		'/sitemap.xml',
+		'/robots.txt',
+	]) {
+		knownPaths.add(p);
+	}
+	const assetSet = new Set();
+	for (const k of assets.keys()) {
+		assetSet.add(k);
+		try {
+			assetSet.add(decodeURIComponent(k));
+		} catch {}
+	}
+	const missing = [];
+	for (const p of out) {
+		for (const m of p.html.matchAll(/\b(?:href|src)=['"]([^'"]+)['"]/gi)) {
+			const u = m[1];
+			if (!u.startsWith(base) || u.startsWith('//')) continue;
+			const rel = u.slice(basePrefix.length) || '/';
+			const clean = decodeURIComponent(rel.split('#')[0].split('?')[0]);
+			if (clean === '/') continue;
+			const candidates = [
+				clean,
+				clean.endsWith('/') ? clean + 'index.html' : clean + '/index.html',
+				clean + '.html',
+			];
+			if (candidates.some((c) => knownPaths.has(c))) continue;
+			if (assetSet.has(clean)) continue;
+			missing.push(`${p.urlPath} -> ${u}`);
+		}
+	}
+	if (missing.length && process.env.ALLOW_BROKEN_LINKS !== '1') {
+		throw new Error(
+			`站内链接缺失 ${missing.length} 个：\n` + missing.slice(0, 20).map((s) => `  ${s}`).join('\n')
+		);
+	}
+	const residue = [];
+	for (const p of out) {
+		for (const s of ['>Next Page<', '>Previous Page<', '>Page not found<', 'Proudly powered by']) {
+			if (p.html.includes(s)) residue.push(`${p.urlPath} 仍含 ${s}`);
+		}
+	}
+	if (residue.length) throw new Error(`未汉化/未替换的模板文案：\n` + residue.join('\n'));
+
 	// ---------- 7. 写盘 ----------
 	for (const p of out) {
 		const file = path.join(outDir, p.outPath);
 		await fs.mkdir(path.dirname(file), { recursive: true });
 		await fs.writeFile(file, p.html, 'utf8');
 	}
+
+	// ---------- 7.5 旧地址软跳转（静态站没有 302，用 meta refresh + canonical）----------
+	const redirects = opts.redirects || {};
+	for (const [fromSlug, toSlugRaw] of Object.entries(redirects)) {
+		const from = wpSlug(fromSlug);
+		const to = wpSlug(toSlugRaw);
+		if (!out.some((p) => slugOf(p) === to)) {
+			throw new Error(`redirects.json：目标 /${to}/ 不在本次产物中（源 ${from}）`);
+		}
+		if (out.some((p) => slugOf(p) === from)) {
+			log(`redirects.json：源 /${from}/ 仍是有效页面，跳过`);
+			continue;
+		}
+		const file = path.join(outDir, from, 'index.html');
+		await fs.mkdir(path.dirname(file), { recursive: true });
+		await fs.writeFile(
+			file,
+			`<!doctype html><html lang="${meta.language || 'zh-CN'}"><head><meta charset="utf-8">
+<title>${meta.title || ''}</title>
+<link rel="canonical" href="${originUrl}/${to}/">
+<meta http-equiv="refresh" content="0; url=${base}${to}/">
+</head><body><p>文章已迁移到 <a href="${base}${to}/">${base}${to}/</a>。</p></body></html>
+`,
+			'utf8'
+		);
+		log(`跳转 /${from}/ → ${base}${to}/`);
+	}
+
 	for (const [p, buf] of assets) {
 		if (!buf || !buf.length) continue;
 		const file = path.join(outDir, p.slice(1));
@@ -405,11 +559,17 @@ export async function exportStaticSite(opts) {
 	await fs.writeFile(path.join(outDir, '.nojekyll'), '', 'utf8');
 
 	// sitemap / robots
-	const originUrl = (meta.siteUrl || '').replace(/\/$/, '');
 	const today = new Date().toISOString().slice(0, 10);
+	// lastmod：文章/页面用自身日期，首页与归档用全站最新日期，而不是构建当天
+	const dateOf = new Map();
+	for (const p of meta.posts || []) dateOf.set(sanitizeSlug(p.slug), p.date);
+	for (const p of meta.pages || []) dateOf.set(sanitizeSlug(p.slug), p.date);
+	const newest = [...dateOf.values()].sort().pop() || today;
+	const lastmodOf = (urlPath) =>
+		dateOf.get(sanitizeSlug(decodeURIComponent(urlPath.replace(/^\/|\/$/g, '')))) || newest;
 	const urls = out
 		.filter((p) => !p.outPath.startsWith('404') && !p.outPath.startsWith('search/'))
-		.map((p) => `\t<url><loc>${originUrl}${p.urlPath}</loc><lastmod>${today}</lastmod></url>`)
+		.map((p) => `\t<url><loc>${originUrl}${p.urlPath}</loc><lastmod>${lastmodOf(p.urlPath)}</lastmod></url>`)
 		.join('\n');
 	await fs.writeFile(
 		path.join(outDir, 'sitemap.xml'),

@@ -6,16 +6,23 @@
 
 ```bash
 npm install
-npm run build     # 约 40 s：编译内容 → 渲染 → 抓取 → dist/
-npm run preview   # http://127.0.0.1:4321/tt3-pages/
+npm run lint:content   # 内容检查：slug/日期/摘要/反斜杠
+npm run build          # 约 40 s：编译内容 → 渲染 → 抓取 → dist/
+npm run preview        # http://127.0.0.1:4321/
+npm run probe          # DOM 探针（另开一个终端，先跑 preview）
+npm run shots          # Playwright 截图回归，输出 docs/shots/
 ```
+
+`npm run verify` = 内容检查 + 构建。
 
 ## 写内容
 
 - `content/posts/*.md`：front matter（`title/date/category/tags/excerpt`）+ Markdown 正文，构建时编译成 Gutenberg 区块。
+  - **文件名 = `slug` = `date` 的日期前缀**，三者必须一致（`npm run lint:content` 会检查）。
+  - 发布后不要改 `slug`；必须改时在 `content/redirects.json` 登记旧地址，构建会生成跳转页。
   - `category` 填 `content/site.json` 里分类的 **slug**（如 `tech`、`gushiwen`）。
   - 标签写 `tags: [诗词|shici]` 可显式指定 ASCII slug（默认中文名会变成数字 slug）。
-  - 封面默认自动生成抽象渐变图；想用自己的图，把文件放进 `content/covers/`，front matter 写 `cover: 文件名.png`（或 `.jpg`）。
+  - 封面默认自动生成抽象渐变图（WebP）；想用自己的图，把文件放进 `content/covers/`，front matter 写 `cover: 文件名.png`（支持 `.png` / `.jpg` / `.webp`）。
 - `content/pages/*.md`：页面自动组成导航（TT3 的导航块无 ref 时回退为页面列表），`menuOrder` 控制顺序。
 - `content/site.json`：站名、描述、每页篇数、`siteUrl`、`customDomain`、作者、分类表、风格变体（`"styleVariation": "marigold"` 等 10 个，见 `theme/twentytwentythree/styles/`）。
 
@@ -40,6 +47,7 @@ layout: accumulation
 
 - 行首 `∅` = 新条目；其后所有行（中间有没有空行都算）属于这一条 → 条目内**小过行**
 - 下一个 `∅` 之前 = **大过行**
+- 条目内想留空档：**单独一行写 `⋯`**（U+22EF），渲染为固定高度的间隔
 - 首符悬挂在左侧，条目各行在首符右侧左对齐
 - 条目内只支持行内格式（`**粗体**`、`` `代码` ``、`[链接]`）；首条之前的段落按完整 Markdown 渲染，可做引言
 - 换首符：front matter `mark: "◇"`。注意 `∅` 是 U+2205，别打成 `Ø`
@@ -63,6 +71,18 @@ layout: column
 
 标题、引用、列表等块级语法照常可用；引用块内的多行同样按段内换行处理。段内行距与段间距可在 `content/site.css` 的 `.column-layout` 处调。
 
+### 改地址 / 旧链接跳转
+
+静态站没有服务端 301。改 `slug` 后，在 `content/redirects.json` 里登记旧 slug → 新 slug（都写小写）：
+
+```json
+{
+  "2026-12-05-今日文字": "2026-12-06-今日文字"
+}
+```
+
+构建会为旧地址生成一个带 `meta refresh` + `canonical` 的跳转页；目标不存在时构建直接失败，跳转页也不会进 sitemap。
+
 ### 自定义样式
 
 `content/site.css` 在构建时追加到主题 CSS 之后，所有视觉微调都在这里改（积累版式的间距、首符颜色、代码块样式也在这个文件里）。`content/site.css` 里引用字体等文件用**相对路径**（`url(../fonts/xxx.woff2)`），相对于 `dist/assets/css/` 解析，部署到子路径也不受影响。
@@ -82,8 +102,9 @@ layout: column
 
 | 想改什么 | 在网页上改哪里 |
 | --- | --- |
-| 发一篇新文章 | `content/posts/` → Add file → 命名 `2026-12-01-技术：标题.md`，写 front matter + 正文 |
+| 发一篇新文章 | `content/posts/` → Add file → 命名 `2026-12-01-技术：标题.md`，写 front matter + 正文（文件名 = slug = 日期前缀） |
 | 改文章内容/文案 | 直接编辑对应的 `content/posts/*.md`、`content/pages/*.md` |
+| 改已发布文章的地址 | 改 `slug` 的同时，在 `content/redirects.json` 加一条旧地址 → 新地址 |
 | 站名、描述、每页篇数、作者、分类 | `content/site.json` |
 | 文章封面 | 编辑文章时把图片拖进 `content/covers/`（网页上传），front matter 引用 `cover: 文件名.png` |
 | 界面固定文案（404 提示、分页"下一页"等） | `scripts/export.mjs` 里的汉化字符串表 |
