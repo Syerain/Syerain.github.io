@@ -110,3 +110,16 @@
 	padding: 0;
 	color: inherit;
 }
+
+/* 正文里 Markdown 直接输出的 <img>（非 wp:image 区块）：不超出栏宽，避免横向滚动 */
+.wp-block-post-content img {
+	max-width: 100%;
+	height: auto;
+}
+
+/* 知乎表情贴纸（alt=捂脸）：在引用里与文字同高，别顶成一张大图 */
+.wp-block-quote img[alt="捂脸"] {
+	width: 1.5em;
+	height: 1.5em;
+	vertical-align: -0.25em;
+}

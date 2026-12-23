@@ -116,6 +116,7 @@ function featuredImage(html) {
 export async function exportStaticSite(opts) {
 	const { origin, outDir, meta } = opts;
 	const base = !opts.basePath || opts.basePath === '/' ? '/' : `/${opts.basePath.replace(/^\/|\/$/g, '')}/`;
+	const localAssets = opts.localAssets || new Set();
 	// 站点源规范化：new URL 会把 host 转小写，canonical / sitemap / robots 都用它
 	const originUrl = (() => {
 		try {
@@ -383,6 +384,8 @@ export async function exportStaticSite(opts) {
 	while (queueAssets.length) {
 		const p = queueAssets.shift();
 		if (assets.get(p)) continue;
+		// 这些文件由 content/static 直接提供，不从 WordPress 下载
+		if (localAssets.has(p)) continue;
 		let res;
 		try {
 			res = await get(origin + p, { as: 'buffer' });

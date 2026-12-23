@@ -113,7 +113,7 @@ layout: column
 两点注意：
 
 1. **改坏了不会弄挂线上站点**——构建失败时 Actions 不会推 `main`，线上保持上一次成功版本，修好再推即可。
-2. 正文里引用图片请用**绝对 URL**（GitHub 网页上传后 `?raw=true` 链接或任意图床）；相对路径不会被构建器解析。
+2. 正文里引用图片有两种方式：**站内自托管**（推荐）——把文件放进 `content/static/assets/posts/<slug>/`，正文写根相对路径 `![说明](/assets/posts/<slug>/图.webp)`；或者用**绝对 URL**（GitHub 网页上传后的 `?raw=true` 链接或任意图床）。普通相对路径不会被构建器解析。
 
 ## 部署（本仓库当前形态：`Syerain.github.io`）
 

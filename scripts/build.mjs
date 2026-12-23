@@ -286,11 +286,25 @@ async function main() {
 					}
 				})();
 
+	// content/static 下的文件由构建末尾直接复制，导出器不必再向 WordPress 请求它们
+	const localAssets = new Set();
+	try {
+		const walkStatic = async (dir, rel = '') => {
+			for (const e of await fs.readdir(dir, { withFileTypes: true })) {
+				const r = `${rel}/${e.name}`;
+				if (e.isDirectory()) await walkStatic(path.join(dir, e.name), r);
+				else localAssets.add(r);
+			}
+		};
+		await walkStatic(path.join(ROOT, 'content/static'));
+	} catch {}
+
 	const result = await exportStaticSite({
 		origin,
 		outDir: path.join(ROOT, 'dist'),
 		basePath,
 		redirects,
+		localAssets,
 		meta: {
 			title: site.title,
 			description: site.description,
